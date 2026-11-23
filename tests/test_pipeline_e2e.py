@@ -144,7 +144,7 @@ async def test_free_voice_with_edge_tts(tmp_path: Path, monkeypatch):
     calls = {"n": 0}
 
     class FakeCommunicate:
-        def __init__(self, text, voice):
+        def __init__(self, text, voice, **kwargs):
             used_voices.append(voice)
 
         async def save(self, path):
@@ -181,7 +181,7 @@ async def test_a_line_the_voice_cannot_say_does_not_break_the_video(tmp_path, mo
     calls = []
 
     class FlakyCommunicate:
-        def __init__(self, text, voice):
+        def __init__(self, text, voice, **kwargs):
             self.text = text
             calls.append(text)
 
@@ -198,3 +198,35 @@ async def test_a_line_the_voice_cannot_say_does_not_break_the_video(tmp_path, mo
     result = await run_job(client, _config(tmp_path, "edge"), JobParams(video, work, "ru", "en", "voice"), _report)
     assert result.video and result.video.exists()
     assert calls.count("EN: Ну и ну.") == dubbing.TTS_ATTEMPTS  # retried, then left as a pause
+
+
+async def test_long_lines_are_revoiced_faster_by_the_voice_itself(tmp_path, monkeypatch):
+    """A line that doesn't fit its time is re-voiced with a faster speaking rate."""
+    video = tmp_path / "in.mp4"
+    _make_video(video)
+    work = tmp_path / "work"
+    work.mkdir()
+    client = FakeOpenAI(tmp_path, segments=[
+        SimpleNamespace(start=0.5, end=1.0, text="Да", no_speech_prob=0.01, avg_logprob=-0.2, compression_ratio=1.2),
+        SimpleNamespace(start=1.2, end=5.0, text="Нет", no_speech_prob=0.01, avg_logprob=-0.2, compression_ratio=1.2),
+    ])
+    long_clip = tmp_path / "long.mp3"  # 3 s for a line that has 0.7 s
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=300:duration=3", str(long_clip)],
+                   check=True, capture_output=True)
+    rates = []
+
+    class FakeCommunicate:
+        def __init__(self, text, voice, rate="+0%"):
+            self.text, self.rate = text, rate
+            rates.append((text, rate))
+
+        async def save(self, path):
+            source = long_clip if self.text == "EN: Да" and self.rate == "+0%" else client.tts_sample
+            Path(path).write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(dubbing.edge_tts, "Communicate", FakeCommunicate)
+    result = await run_job(client, _config(tmp_path, "edge"), JobParams(video, work, "ru", "en", "voice"), _report)
+    assert result.video
+    da = [rate for text, rate in rates if text == "EN: Да"]
+    assert da[0] == "+0%" and da[1] == "+40%"  # second take: faster, capped at MAX_NATIVE_SPEED
+    assert [rate for text, rate in rates if text == "EN: Нет"] == ["+0%"]  # fits: voiced once

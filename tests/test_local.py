@@ -96,7 +96,7 @@ async def test_local_pipeline(tmp_path: Path, monkeypatch, fake_models):
     sample = FakeOpenAI(tmp_path).tts_sample  # just a short mp3
 
     class FakeCommunicate:
-        def __init__(self, text, voice):
+        def __init__(self, text, voice, **kwargs):
             self.voice = voice
 
         async def save(self, path):
@@ -156,7 +156,7 @@ async def test_local_multi_voice_pipeline(tmp_path: Path, monkeypatch, fake_mode
     used: list[str] = []
 
     class FakeCommunicate:
-        def __init__(self, text, voice):
+        def __init__(self, text, voice, **kwargs):
             used.append(voice)
 
         async def save(self, path):

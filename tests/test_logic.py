@@ -275,3 +275,21 @@ def test_non_speech_lines_are_dropped_and_sound_notes_not_voiced():
     assert not _keep(seg)
     seg.text = "Привет"
     assert _keep(seg)
+
+
+def test_sentences_from_word_timestamps():
+    from bot.pipeline.local import sentences_from_words
+    words = [(0.5, 0.8, " Вчера"), (0.85, 1.2, " мы"), (1.25, 1.9, " ушли."), (2.0, 2.3, " Да?"),
+             (2.35, 2.6, " ♪"), (6.0, 6.4, " А"), (6.45, 7.0, " потом")]
+    result = sentences_from_words(words)
+    assert [(s.start, s.end, s.text) for s in result] == [
+        (0.5, 1.9, "Вчера мы ушли."), (2.0, 2.3, "Да?"), (6.0, 7.0, "А потом"),  # "♪" alone is dropped
+    ]
+
+
+def test_split_sentences_for_translation():
+    from bot.pipeline.local import split_sentences
+    assert split_sentences("Hey, what's up? Long time no see!") == ["Hey, what's up?", "Long time no see!"]
+    assert split_sentences("Mr. Smith is here. Hi!") == ["Mr. Smith is here.", "Hi!"]
+    assert split_sentences("你好。我们走吧！") == ["你好。", "我们走吧！"]
+    assert split_sentences("one") == ["one"]

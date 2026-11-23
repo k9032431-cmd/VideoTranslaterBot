@@ -18,6 +18,10 @@ from .models import Segment
 log = logging.getLogger(__name__)
 
 TTS_CONCURRENCY = 4
+# A line that doesn't fit its time is re-voiced faster by the voice itself, which sounds natural;
+# stretching the finished audio (atempo) only covers what's left.
+NATIVE_SPEEDUP_FROM = 1.05
+MAX_NATIVE_SPEED = 1.4
 TTS_ATTEMPTS = 3
 # Faster than this sounds unnatural; past it we let the line run slightly late instead.
 MAX_TEMPO = 1.35
@@ -28,7 +32,8 @@ BYTES_PER_SAMPLE = 2  # pcm_s16le mono
 @dataclass
 class Placement:
     silence_before: float
-    tempo: float
+    tempo: float  # applied speed-up, at most MAX_TEMPO
+    needed: float = 1.0  # speed-up the line would need to fit before the next one (uncapped)
 
 
 def plan_timeline(starts: list[float], clip_lengths: list[float], ends: list[float]) -> list[Placement]:
@@ -44,8 +49,9 @@ def plan_timeline(starts: list[float], clip_lengths: list[float], ends: list[flo
         slot_end = starts[i + 1] if i + 1 < len(starts) else ends[i] + TAIL_SECONDS
         begin = max(start, cursor)
         available = max(slot_end - begin, 0.05)
-        tempo = min(max(length / available, 1.0), MAX_TEMPO)
-        placements.append(Placement(silence_before=begin - cursor, tempo=tempo))
+        needed = max(length / available, 1.0)
+        tempo = min(needed, MAX_TEMPO)
+        placements.append(Placement(silence_before=begin - cursor, tempo=tempo, needed=needed))
         cursor = begin + length / tempo
     return placements
 
@@ -59,8 +65,12 @@ def _silence(seconds: float) -> bytes:
     return b"\x00" * (int(round(seconds * media.AUDIO_RATE)) * BYTES_PER_SAMPLE)
 
 
-async def _openai_tts(client: AsyncOpenAI, model: str, voice: str, text: str, target: Language, out: Path) -> None:
+async def _openai_tts(
+    client: AsyncOpenAI, model: str, voice: str, text: str, target: Language, out: Path, speed: float = 1.0,
+) -> None:
     kwargs: dict = {"model": model, "voice": voice, "input": text, "response_format": "mp3"}
+    if speed != 1.0:
+        kwargs["speed"] = round(speed, 2)
     if not model.startswith("tts-1"):
         kwargs["instructions"] = (
             f"Speak {target.english} naturally and clearly, like a professional film voice-over "
@@ -92,8 +102,9 @@ def _retryable(exc: Exception) -> bool:
     return isinstance(exc, (APIConnectionError, APITimeoutError, InternalServerError))
 
 
-async def _edge_tts(voice: str, text: str, out: Path) -> None:
-    await edge_tts.Communicate(text, voice).save(str(out))
+async def _edge_tts(voice: str, text: str, out: Path, speed: float = 1.0) -> None:
+    rate = f"+{round((speed - 1) * 100)}%" if speed > 1 else "+0%"
+    await edge_tts.Communicate(text, voice, rate=rate).save(str(out))
     if not out.exists() or out.stat().st_size == 0:
         raise RuntimeError("Edge TTS returned no audio")
 
@@ -113,47 +124,61 @@ async def synthesize(
     tts_dir = work_dir / "tts"
     tts_dir.mkdir(exist_ok=True)
     semaphore = asyncio.Semaphore(TTS_CONCURRENCY)
+    texts = [speakable(seg.translation, target) for seg in segments]
+
+    async def voice_line(index: int, out: Path, speed: float = 1.0) -> bool:
+        """Voice one line into `out`, retrying hiccups. False if the service gave no audio."""
+        async with semaphore:
+            for attempt in range(1, TTS_ATTEMPTS + 1):
+                try:
+                    if engine == "edge":
+                        await _edge_tts(segment_voices[index], texts[index], out, speed)
+                    else:
+                        await _openai_tts(client, model, segment_voices[index], texts[index], target, out, speed)
+                    return True
+                except Exception as exc:
+                    if engine == "openai" and not _retryable(exc):
+                        raise  # a bad key or an empty balance won't fix itself
+                    if attempt == TTS_ATTEMPTS:
+                        log.warning("Could not voice line %d %r: %s", index, texts[index][:60], exc)
+                        return False
+                    await asyncio.sleep(2 * attempt)
+        return False
+
     done = 0
-    lock = asyncio.Lock()
 
-    failed = 0
+    async def first_take(index: int) -> Path | None:
+        nonlocal done
+        out = tts_dir / f"{index:05d}.mp3"
+        # One unvoiceable line must not sink a whole film: it simply becomes a pause.
+        ok = bool(texts[index]) and await voice_line(index, out)
+        done += 1
+        await on_progress(done / len(segments) * 0.8)
+        return out if ok else None
 
-    async def one(index: int, seg: Segment) -> Path | None:
-        nonlocal done, failed
-        raw = tts_dir / f"{index:05d}.mp3"
-        voice = segment_voices[index]
-        text = speakable(seg.translation, target)
-        result: Path | None = None
-        if text:
-            async with semaphore:
-                for attempt in range(1, TTS_ATTEMPTS + 1):
-                    try:
-                        if engine == "edge":
-                            await _edge_tts(voice, text, raw)
-                        else:
-                            await _openai_tts(client, model, voice, text, target, raw)
-                        result = raw
-                        break
-                    except Exception as exc:
-                        if engine == "openai" and not _retryable(exc):
-                            raise  # a bad key or an empty balance won't fix itself
-                        if attempt == TTS_ATTEMPTS:
-                            # One unvoiceable line must not sink a whole film: leave a pause there.
-                            log.warning("Could not voice line %d %r: %s", index, text[:60], exc)
-                            failed += 1
-                        else:
-                            await asyncio.sleep(2 * attempt)
-        async with lock:
-            done += 1
-            await on_progress(done / len(segments) * 0.9)
-        return result
-
-    raw_clips = await asyncio.gather(*(one(i, s) for i, s in enumerate(segments)))
-    if failed and failed == sum(1 for s in segments if speakable(s.translation, target)):
+    raw_clips = list(await asyncio.gather(*(first_take(i) for i in range(len(segments)))))
+    if any(texts) and not any(raw_clips):
         raise RuntimeError("the voice service did not return audio for any line")
 
+    starts, ends = [s.start for s in segments], [s.end for s in segments]
     lengths = [await media.duration(p) if p else 0.0 for p in raw_clips]
-    plan = plan_timeline([s.start for s in segments], lengths, [s.end for s in segments])
+    plan = plan_timeline(starts, lengths, ends)
+
+    # Lines that run long: ask the voice itself to speak faster (sounds natural) instead of only
+    # squeezing the recording. If the faster take fails, the normal one stays.
+    slow = [i for i, p in enumerate(plan) if raw_clips[i] and p.needed > NATIVE_SPEEDUP_FROM]
+    if slow:
+        log.info("Re-voicing %d line(s) faster to fit their time", len(slow))
+
+        async def faster(i: int) -> None:
+            out = tts_dir / f"{i:05d}_fast.mp3"
+            if await voice_line(i, out, min(plan[i].needed * 1.03, MAX_NATIVE_SPEED)):
+                raw_clips[i].unlink(missing_ok=True)
+                raw_clips[i], lengths[i] = out, await media.duration(out)
+
+        await asyncio.gather(*(faster(i) for i in slow))
+        plan = plan_timeline(starts, lengths, ends)  # whatever still doesn't fit is stretched slightly
+    await on_progress(0.9)
 
     track_raw = work_dir / "dub.pcm"
     written = 0.0

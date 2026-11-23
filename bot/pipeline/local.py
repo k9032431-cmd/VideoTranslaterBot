@@ -7,6 +7,7 @@ and stay loaded in memory between jobs.
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import threading
 from collections.abc import Awaitable, Callable
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from ..languages import Language
 from .models import Segment
-from .transcribe import _keep, _merge_duplicates
+from .transcribe import _keep, _merge_duplicates, has_words
 
 log = logging.getLogger(__name__)
 
@@ -111,16 +112,20 @@ async def transcribe(
             beam_size=5,
             vad_filter=True,  # skip music/silence: faster, and no phantom phrases
             condition_on_previous_text=False,  # prevents repetition loops on long videos
+            word_timestamps=True,  # exact start/end of every word: lines land where the actor speaks
         )
-        result: list[Segment] = []
+        words: list[tuple[float, float, str]] = []
         for seg in segments_iter:
             if stop.is_set():
                 raise _Stopped
             if _keep(seg) and seg.end > seg.start:
-                result.append(Segment(float(seg.start), float(seg.end), seg.text.strip()))
+                if getattr(seg, "words", None):
+                    words += [(float(w.start), float(w.end), w.word) for w in seg.words if w.end > w.start]
+                else:
+                    words.append((float(seg.start), float(seg.end), seg.text))
             if info.duration:
                 report(min(seg.end / info.duration, 1.0))
-        return result, info.language
+        return sentences_from_words(words), info.language
 
     segments, detected = await _run_in_thread(work, on_progress)
     return _merge_duplicates(segments), detected
@@ -130,6 +135,52 @@ SENTENCE_END = (".", "!", "?", "…", "。", "！", "？", "»", '"')
 MAX_SENTENCE_SECONDS = 15.0
 MAX_SENTENCE_CHARS = 250
 MAX_PAUSE = 1.5
+
+
+# A break after . ! ? … followed by a space, or right after the CJK 。！？ (no space is used there).
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+(?=\S)|(?<=[。！？])")
+_ABBREVIATIONS = {"mr.", "mrs.", "ms.", "dr.", "st.", "jr.", "sr.", "vs.", "prof.", "т.", "г.", "ул.", "им.", "см."}
+
+
+def split_sentences(text: str) -> list[str]:
+    parts: list[str] = []
+    for part in (p.strip() for p in _SENTENCE_SPLIT.split(text.strip())):
+        if not part:
+            continue
+        if parts and parts[-1].split()[-1].lower() in _ABBREVIATIONS:  # "Mr. Smith" is one sentence
+            parts[-1] = f"{parts[-1]} {part}"
+        else:
+            parts.append(part)
+    return parts or [text]
+
+
+def sentences_from_words(words: list[tuple[float, float, str]]) -> list[Segment]:
+    """Cut the word stream into sentences with exact timing.
+
+    Whisper's own segments are rough (often a sentence and a half, starting before the actor
+    speaks); word timestamps give where each sentence really starts and ends.
+    """
+    result: list[Segment] = []
+    current: list[tuple[float, float, str]] = []
+
+    def flush() -> None:
+        text = " ".join("".join(w for _, _, w in current).split())
+        if current and has_words(text):
+            result.append(Segment(current[0][0], current[-1][1], text))
+        current.clear()
+
+    for start, end, word in words:
+        if current and (
+            start - current[-1][1] > MAX_PAUSE  # a long pause: a new line, maybe another person
+            or end - current[0][0] > MAX_SENTENCE_SECONDS
+            or sum(len(w) for _, _, w in current) + len(word) > MAX_SENTENCE_CHARS
+        ):
+            flush()
+        current.append((start, end, word))
+        if word.strip().endswith(SENTENCE_END):
+            flush()
+    flush()
+    return result
 
 
 def merge_sentences(segments: list[Segment]) -> list[Segment]:
@@ -167,15 +218,22 @@ async def translate(
     if not source.nllb or not target.nllb:
         raise UnsupportedLanguageError(source.code if not source.nllb else target.code)
 
+    # NLLB tends to drop the second sentence of a two-sentence input ("Hey, what's up? Long time
+    # no see!" came back as just "Давно не виделись!"), so every sentence is translated on its own.
+    pieces: list[tuple[int, str]] = [
+        (index, sentence) for index, seg in enumerate(segments) for sentence in split_sentences(seg.text)
+    ]
+
     def work(stop: threading.Event, report: Callable[[float], None]) -> None:
         translator, tokenizer = load_nllb(model_repo, models_dir)
-        for offset in range(0, len(segments), TRANSLATE_BATCH):
+        translated: dict[int, list[str]] = {}
+        for offset in range(0, len(pieces), TRANSLATE_BATCH):
             if stop.is_set():
                 raise _Stopped
-            batch = segments[offset:offset + TRANSLATE_BATCH]
+            batch = pieces[offset:offset + TRANSLATE_BATCH]
             sources = [
-                [source.nllb] + tokenizer.encode(seg.text, add_special_tokens=False).tokens + ["</s>"]
-                for seg in batch
+                [source.nllb] + tokenizer.encode(text, add_special_tokens=False).tokens + ["</s>"]
+                for _, text in batch
             ]
             results = translator.translate_batch(
                 sources,
@@ -185,12 +243,14 @@ async def translate(
                 repetition_penalty=1.1,
                 no_repeat_ngram_size=4,  # NLLB sometimes loops on a phrase
             )
-            for seg, res in zip(batch, results):
+            for (index, original), res in zip(batch, results):
                 tokens = res.hypotheses[0][1:]  # drop the target language token
                 ids = [tokenizer.token_to_id(tok) for tok in tokens]
                 text = tokenizer.decode([i for i in ids if i is not None], skip_special_tokens=True).strip()
-                seg.translation = text or seg.text
-            report(min(offset + TRANSLATE_BATCH, len(segments)) / len(segments))
+                translated.setdefault(index, []).append(text or original)
+            report(min(offset + TRANSLATE_BATCH, len(pieces)) / len(pieces))
+        for index, seg in enumerate(segments):
+            seg.translation = " ".join(translated.get(index, [])) or seg.text
 
     await _run_in_thread(work, on_progress)
 
