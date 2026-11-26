@@ -2,7 +2,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
 from ..languages import Language
 from .models import Segment
@@ -18,6 +18,18 @@ CHARS_PER_SECOND = 15
 
 class TranslationError(RuntimeError):
     pass
+
+
+def parse_reply(content: str) -> dict:
+    """The JSON object in a model's reply, also when it comes wrapped in ```json fences or prose."""
+    start, end = content.find("{"), content.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the reply")
+    return json.loads(content[start:end + 1])
+
+
+# Endpoints that reject `response_format` (seen with some OpenAI-compatible APIs) are remembered.
+_NO_JSON_MODE: set[str] = set()
 
 
 def _system_prompt(source: Language, target: Language, for_voice: bool) -> str:
@@ -68,19 +80,29 @@ async def _translate_batch(
 
     extra: dict = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
     last_error = ""
+    endpoint = str(getattr(client, "base_url", ""))
     for attempt in range(1, ATTEMPTS + 1):
-        response = await client.chat.completions.create(
+        request: dict = dict(
             model=model,
-            response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
             **extra,
         )
+        if endpoint not in _NO_JSON_MODE:
+            request["response_format"] = {"type": "json_object"}
+        try:
+            response = await client.chat.completions.create(**request)
+        except BadRequestError as exc:
+            if "response_format" not in request or "response" not in str(exc).lower():
+                raise
+            log.info("%s does not take response_format; asking for JSON in the prompt only", endpoint)
+            _NO_JSON_MODE.add(endpoint)
+            continue
         content = response.choices[0].message.content or ""
         try:
-            items = json.loads(content)["translations"]
+            items = parse_reply(content)["translations"]
             result = {int(item["id"]): str(item["text"]).strip() for item in items}
         except (ValueError, KeyError, TypeError) as exc:
             last_error = f"bad JSON: {exc}"

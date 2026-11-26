@@ -84,7 +84,7 @@ def _local_config(tmp: Path):
     return Config(
         bot_token="x", provider="local", ai_api_key="", ai_base_url=None,
         telegram_api_url=None, telegram_api_local=True,
-        transcribe_model="small", translate_model="nllb-test", translate_reasoning_effort="",
+        transcribe_model="small", translate_model="nllb-test", translate_reasoning_effort="", gemini_api_key="", gemini_model="",
         tts_engine="edge", tts_model="", tts_voice="", tts_gender="male",
         allowed_user_ids=frozenset(), admin_user_ids=frozenset(), max_video_minutes=180, max_source_mb=4000, public_url="", web_port=8080, link_ttl_hours=12, max_concurrent_jobs=1,
         original_volume=0.25, data_dir=tmp,

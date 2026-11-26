@@ -51,6 +51,8 @@ class Config:
     transcribe_model: str
     translate_model: str
     translate_reasoning_effort: str  # "" = model default
+    gemini_api_key: str  # local mode: Gemini translates when set (NLLB is the fallback)
+    gemini_model: str  # "" = newest flash model
     tts_engine: str  # edge | openai
     tts_model: str
     tts_voice: str  # OpenAI voice name
@@ -131,6 +133,8 @@ def load_config() -> Config:
         transcribe_model=_str("TRANSCRIBE_MODEL", transcribe_model),
         translate_model=_str("TRANSLATE_MODEL", translate_model),
         translate_reasoning_effort=_str("TRANSLATE_REASONING_EFFORT", effort),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "").strip(),
         tts_engine=tts_engine,
         tts_model=_str("TTS_MODEL", "gpt-4o-mini-tts"),
         tts_voice=_str("TTS_VOICE", "onyx"),

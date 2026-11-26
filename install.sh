@@ -164,6 +164,40 @@ check_api_key() {  # $1 = base url, $2 = key
     [[ "$code" == 200 ]]
 }
 
+check_gemini_key() {
+    [[ "${VTBOT_SKIP_CHECKS:-0}" == 1 ]] && return 0
+    local code
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+        -H "x-goog-api-key: $1" "https://generativelanguage.googleapis.com/v1beta/models" 2>/dev/null || true)"
+    [[ "$code" == 200 ]] && ok "Ключ Gemini верный"
+}
+
+# Необязательный ключ Gemini: точный перевод с учётом всего разговора в режиме «на сервере».
+configure_gemini() {
+    local reask="$1" current value
+    current="$(env_get GEMINI_API_KEY)"
+    if [[ -n "${GEMINI_API_KEY:-}" ]]; then
+        check_gemini_key "$GEMINI_API_KEY" || die "Ключ Gemini не принят."
+        env_set GEMINI_API_KEY "$GEMINI_API_KEY"
+        return 0
+    fi
+    [[ "$reask" == 1 && -r /dev/tty ]] || return 0
+    echo
+    echo "Точный перевод через Google Gemini (бесплатно, по желанию)."
+    echo "Ключ: https://aistudio.google.com/apikey → Create API key. Без ключа переводит модель на сервере."
+    while true; do
+        if [[ -n "$current" ]]; then
+            value="$(ask_secret "Ключ Gemini (Enter — оставить $(mask "$current"), «-» — убрать)")"
+        else
+            value="$(ask_secret "Ключ Gemini (Enter — пропустить)")"
+        fi
+        if [[ -z "$value" ]]; then return 0; fi
+        if [[ "$value" == "-" ]]; then env_set GEMINI_API_KEY ""; ok "Gemini отключён"; return 0; fi
+        if check_gemini_key "$value"; then env_set GEMINI_API_KEY "$value"; return 0; fi
+        warn "Google не принял этот ключ. Проверьте, что скопировали его целиком, и введите ещё раз (или Enter — пропустить)."
+    done
+}
+
 check_groq_key()   { check_api_key "https://api.groq.com/openai/v1" "$1" && ok "Ключ Groq верный"; }
 check_openai_key() { check_api_key "${OPENAI_BASE_URL:-https://api.openai.com/v1}" "$1" && ok "Ключ OpenAI верный"; }
 
@@ -320,6 +354,7 @@ configure() {
 
     if [[ "$provider" == local ]]; then
         configure_local_models "$ask_all"
+        configure_gemini "$ask_all"
     elif [[ "$provider" == free ]]; then
         if (( ask_all )) && [[ -z "${GROQ_API_KEY:-}" && -z "$(env_get GROQ_API_KEY)" ]]; then
             echo "Бесплатный ключ Groq: https://console.groq.com/keys → Create API Key (начинается с gsk_)."

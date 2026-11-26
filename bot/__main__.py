@@ -15,6 +15,7 @@ from .config import load_config
 from .handlers import common, translate
 from .i18n import UI_LANGUAGES
 from .jobs import JobManager
+from .pipeline.gemini import GeminiTranslator
 from .middlewares import UserContextMiddleware
 from .storage import UserStorage
 from .updater import Updater
@@ -57,7 +58,10 @@ async def main() -> None:
     # Download links for results too big for Telegram; deleted after LINK_TTL_HOURS.
     files = FileServer(config.downloads_dir, config.public_url, config.web_port, config.link_ttl_hours)
     await files.start()
-    jobs = JobManager(bot, config, client, files)
+    gemini = None
+    if config.provider == "local" and config.gemini_api_key:
+        gemini = GeminiTranslator(config.gemini_api_key, config.gemini_model)
+    jobs = JobManager(bot, config, client, files, gemini)
 
     updater = Updater(bot, config.data_dir)
     updater.resume()  # report an update that restarted the bot
@@ -81,6 +85,8 @@ async def main() -> None:
         await storage.close()
         if client:
             await client.close()
+        if gemini:
+            await gemini.close()
         await bot.session.close()
 
 

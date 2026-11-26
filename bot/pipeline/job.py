@@ -11,6 +11,7 @@ from .. import languages
 from ..config import Config
 from ..languages import Language
 from . import dubbing, local, media, render, speakers, subtitles, transcribe, translate, voices
+from .gemini import GeminiTranslator
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ class JobResult:
     srt: Path
     video: Path | None
     audio: Path | None  # voice-over track, provided when the video is too large to send
+    translator: str = ""  # who translated: "gemini", "nllb", "gemini+nllb" (Gemini ran out midway), or the LLM
 
 
 def _language(code: str | None) -> Language:
@@ -52,7 +54,37 @@ def _language(code: str | None) -> Language:
     return Language(code=name, flag="🏳️", native=name.capitalize(), english=name.capitalize())
 
 
-async def run_job(client: AsyncOpenAI | None, config: Config, params: JobParams, report: Reporter) -> JobResult:
+async def _translate_local(
+    gemini: GeminiTranslator | None, config: Config, segments, source: Language, target: Language,
+    for_voice: bool, report: Reporter,
+) -> str:
+    """Gemini when a key is configured (context-aware, fits line lengths), NLLB for anything left."""
+    used = "nllb"
+    if gemini and source.english:
+        try:
+            await translate.translate(
+                gemini.client, await gemini.model(), segments, source, target, for_voice=for_voice,
+                reasoning_effort="low", on_progress=lambda p: report("stage_translate", p),
+            )
+            return "gemini"
+        except Exception:
+            # Daily limit reached, Gemini unreachable or confused: the rest is done locally.
+            done = sum(1 for s in segments if s.translation)
+            log.warning("Gemini translated %d of %d lines; NLLB does the rest", done, len(segments), exc_info=True)
+            used = "gemini+nllb" if done else "nllb"
+    rest = [s for s in segments if not s.translation]
+    if rest:
+        await local.translate(
+            rest, source, target, config.translate_model, config.models_dir,
+            on_progress=lambda p: report("stage_translate", p),
+        )
+    return used
+
+
+async def run_job(
+    client: AsyncOpenAI | None, config: Config, params: JobParams, report: Reporter,
+    gemini: GeminiTranslator | None = None,
+) -> JobResult:
     work = params.work_dir
     target = languages.get(params.target)
     voice = params.mode in ("voice", "both", "multi", "multi_both")
@@ -98,11 +130,9 @@ async def run_job(client: AsyncOpenAI | None, config: Config, params: JobParams,
 
     await report("stage_translate", 0.0)
     if config.provider == "local":
-        await local.translate(
-            segments, source, target, config.translate_model, config.models_dir,
-            on_progress=lambda p: report("stage_translate", p),
-        )
+        translator = await _translate_local(gemini, config, segments, source, target, voice, report)
     else:
+        translator = config.translate_model
         await translate.translate(
             client, config.translate_model, segments, source, target, for_voice=voice,
             reasoning_effort=config.translate_reasoning_effort,
@@ -146,4 +176,4 @@ async def run_job(client: AsyncOpenAI | None, config: Config, params: JobParams,
         audio = work / f"voiceover_{target.code}.m4a"
         await render.export_audio(dub_track, audio)
 
-    return JobResult(source=source, srt=srt, video=output, audio=audio)
+    return JobResult(source=source, srt=srt, video=output, audio=audio, translator=translator)

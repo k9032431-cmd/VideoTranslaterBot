@@ -70,7 +70,7 @@ def _config(tmp: Path, tts_engine: str = "openai") -> Config:
     return Config(
         bot_token="x", provider="openai", ai_api_key="x", ai_base_url=None,
         telegram_api_url=None, telegram_api_local=True,
-        transcribe_model="whisper-1", translate_model="m", translate_reasoning_effort="",
+        transcribe_model="whisper-1", translate_model="m", translate_reasoning_effort="", gemini_api_key="", gemini_model="",
         tts_engine=tts_engine, tts_model="gpt-4o-mini-tts", tts_voice="onyx", tts_gender="female",
         allowed_user_ids=frozenset(), admin_user_ids=frozenset(), max_video_minutes=180, max_source_mb=4000, public_url="", web_port=8080, link_ttl_hours=12, max_concurrent_jobs=1,
         original_volume=0.25, data_dir=tmp,

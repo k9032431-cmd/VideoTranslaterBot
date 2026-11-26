@@ -18,6 +18,7 @@ from . import keyboards, languages, sources
 from .config import Config
 from .i18n import t
 from .pipeline import media
+from .pipeline.gemini import GeminiTranslator
 from .pipeline.job import JobParams, NoSpeechError, SameLanguageError, run_job
 from .pipeline.local import UnsupportedLanguageError
 from .webserver import FileServer
@@ -86,11 +87,13 @@ class StatusMessage:
 class JobManager:
     def __init__(
         self, bot: Bot, config: Config, client: AsyncOpenAI | None, files: FileServer | None = None,
+        gemini: GeminiTranslator | None = None,
     ) -> None:
         self.bot = bot
         self.config = config
         self.client = client
         self.files = files
+        self.gemini = gemini
         self.semaphore = asyncio.Semaphore(config.max_concurrent_jobs)
         self.running: dict[int, asyncio.Task] = {}
 
@@ -177,11 +180,14 @@ class JobManager:
             JobParams(video=video, work_dir=work_dir, source=req.source, target=req.target, mode=req.mode,
                       max_height=max_height),
             status.stage,
+            gemini=self.gemini,
         )
 
         await status.stage("stage_upload")
         limit = self.config.max_upload_bytes
         caption = t(lang, "done", source=result.source.label, target=target.label)
+        if result.translator in ("gemini", "gemini+nllb", "nllb") and self.gemini:
+            caption += "\n" + t(lang, f"translator_{result.translator.replace('+', '_')}")
         sent_video = False
         links = self.files is not None and self.files.enabled
         if result.video:

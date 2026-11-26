@@ -88,6 +88,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "stage_upload": "📤 Отправляю результат…",
         "processing_header": "⚙️ <b>Перевод: {source} → {target}</b>\n\n",
         "done": "✅ Готово! Перевод: {source} → {target}",
+        "translator_gemini": "🧠 Перевод: Gemini",
+        "translator_gemini_nllb": "🧠 Перевод: Gemini + запасной переводчик (дневной лимит Gemini закончился посреди видео)",
+        "translator_nllb": "🧠 Перевод: запасной переводчик на сервере (Gemini сейчас недоступен или закончился дневной лимит)",
         "srt_caption": "📝 Субтитры ({target})",
         "result_too_big": (
             "⚠️ Готовое видео весит {size_mb} МБ, а Telegram позволяет боту отправлять "
@@ -248,6 +251,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "stage_upload": "📤 Sending the result…",
         "processing_header": "⚙️ <b>Translation: {source} → {target}</b>\n\n",
         "done": "✅ Done! Translation: {source} → {target}",
+        "translator_gemini": "🧠 Translated by: Gemini",
+        "translator_gemini_nllb": "🧠 Translated by: Gemini + the backup translator (Gemini's daily limit ran out midway)",
+        "translator_nllb": "🧠 Translated by: the backup translator on the server (Gemini unavailable or out of its daily limit)",
         "srt_caption": "📝 Subtitles ({target})",
         "result_too_big": (
             "⚠️ The finished video is {size_mb} MB, but Telegram only lets bots send up to "
@@ -408,6 +414,9 @@ TEXTS: dict[str, dict[str, str]] = {
         "stage_upload": "📤 Надсилаю результат…",
         "processing_header": "⚙️ <b>Переклад: {source} → {target}</b>\n\n",
         "done": "✅ Готово! Переклад: {source} → {target}",
+        "translator_gemini": "🧠 Переклад: Gemini",
+        "translator_gemini_nllb": "🧠 Переклад: Gemini + запасний перекладач (денний ліміт Gemini закінчився посеред відео)",
+        "translator_nllb": "🧠 Переклад: запасний перекладач на сервері (Gemini зараз недоступний або закінчився денний ліміт)",
         "srt_caption": "📝 Субтитри ({target})",
         "result_too_big": (
             "⚠️ Готове відео важить {size_mb} МБ, а Telegram дозволяє боту надсилати "
