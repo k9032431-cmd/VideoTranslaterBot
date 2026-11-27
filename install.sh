@@ -167,8 +167,14 @@ check_api_key() {  # $1 = base url, $2 = key
 check_gemini_key() {
     [[ "${VTBOT_SKIP_CHECKS:-0}" == 1 ]] && return 0
     local code
+    # Exactly how the bot uses the key (OpenAI-compatible endpoint, Bearer), then the native header:
+    # Google has more than one key format (AIza…, AQ.…), and this accepts any it accepts.
     code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-        -H "x-goog-api-key: $1" "https://generativelanguage.googleapis.com/v1beta/models" 2>/dev/null || true)"
+        -H "Authorization: Bearer $1" "https://generativelanguage.googleapis.com/v1beta/openai/models" 2>/dev/null || true)"
+    if [[ "$code" != 200 ]]; then
+        code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+            -H "x-goog-api-key: $1" "https://generativelanguage.googleapis.com/v1beta/models" 2>/dev/null || true)"
+    fi
     [[ "$code" == 200 ]] && ok "Ключ Gemini верный"
 }
 
@@ -185,6 +191,7 @@ configure_gemini() {
     echo
     echo "Точный перевод через Google Gemini (бесплатно, по желанию)."
     echo "Ключ: https://aistudio.google.com/apikey → Create API key. Без ключа переводит модель на сервере."
+    echo "(Если сервер в стране, где Gemini недоступен, ключ не пройдёт проверку.)"
     while true; do
         if [[ -n "$current" ]]; then
             value="$(ask_secret "Ключ Gemini (Enter — оставить $(mask "$current"), «-» — убрать)")"
