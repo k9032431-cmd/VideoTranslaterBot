@@ -16,7 +16,7 @@ from bot import sources
 from bot.config import Config
 from bot.i18n import t
 from bot.jobs import JobManager, JobRequest
-from bot.webserver import FileServer, safe_filename
+from bot.webserver import FileServer, safe_filename, safe_suffix
 
 from .test_jobs import FakeBot
 from .test_pipeline_e2e import FakeOpenAI, _config, _make_video
@@ -157,7 +157,7 @@ async def test_links_expire_and_files_are_deleted(tmp_path, file_server):
 
 
 def test_safe_filename():
-    assert safe_filename('a/b\\c:"d"?.mp4') == "a_b_c_d_.mp4"
+    assert safe_filename('a/b\\c:"d"?.mp4') == "a_b_c_d.mp4"
     assert safe_filename("Фильм 2026.mp4") == "Фильм 2026.mp4"
     assert safe_filename("...") == "video.mp4"
 
@@ -203,3 +203,27 @@ async def test_job_reports_link_problems(tmp_path, monkeypatch):
     assert bot.edits()[-1] == t("ru", "link_bot_check")
 
 
+
+
+def test_long_cyrillic_names_fit_the_filesystem(tmp_path):
+    """Linux allows 255 *bytes* per name; a long Russian YouTube title used to fail with Errno 36."""
+    title = "Смарт Мани В Трейдинге - Полный Курс Концепции / Smart Money Concept " * 6
+    name = safe_filename(title + "_ru.mp4")
+    assert name.endswith(".mp4") and len(name.encode()) <= 255
+    (tmp_path / name).write_bytes(b"ok")  # the real check: the filesystem accepts it
+
+
+async def test_publish_with_a_very_long_title(tmp_path, file_server):
+    source = tmp_path / "result.mp4"
+    source.write_bytes(b"video")
+    url = file_server.publish(source, "Очень длинное название фильма " * 20 + "_ru.mp4")
+    async with aiohttp.ClientSession(trust_env=False) as http:
+        async with http.get(url) as resp:
+            assert resp.status == 200 and await resp.read() == b"video"
+
+
+def test_outside_extensions_are_checked():
+    assert safe_suffix("Фильм.MKV") == ".mkv"
+    assert safe_suffix("video") == ".mp4"
+    assert safe_suffix("a." + "x" * 300) == ".mp4"
+    assert safe_suffix("clip.m p4") == ".mp4"

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import gdrive
+from .webserver import safe_suffix
 
 log = logging.getLogger(__name__)
 
@@ -157,7 +158,7 @@ async def download(
             name, size = await gdrive.probe(fid)
             if size > max_bytes:
                 raise SourceError("link_too_big")
-            dest = work_dir / ("source" + (Path(name).suffix.lower() or ".mp4"))
+            dest = work_dir / ("source" + safe_suffix(name))
             return await gdrive.download(fid, dest, size, on_progress)
         except SourceError:
             raise

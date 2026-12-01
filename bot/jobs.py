@@ -21,7 +21,7 @@ from .pipeline import media
 from .pipeline.gemini import GeminiTranslator
 from .pipeline.job import JobParams, NoSpeechError, SameLanguageError, run_job
 from .pipeline.local import UnsupportedLanguageError
-from .webserver import FileServer
+from .webserver import FileServer, safe_suffix
 
 log = logging.getLogger(__name__)
 
@@ -166,8 +166,7 @@ class JobManager:
                 max_height=max_height,
             )
         else:
-            suffix = Path(req.file_name).suffix or ".mp4"
-            video = work_dir / f"input{suffix}"
+            video = work_dir / f"input{safe_suffix(req.file_name)}"
             file = await self.bot.get_file(req.file_id)
             await self.bot.download_file(file.file_path, video, timeout=UPLOAD_TIMEOUT)
 

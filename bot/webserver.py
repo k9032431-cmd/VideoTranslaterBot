@@ -22,9 +22,27 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
 CLEANUP_INTERVAL = 10 * 60
 
 
+# Linux limits a file name to 255 *bytes*; a Cyrillic letter takes 2, so 150 letters were too long.
+MAX_NAME_BYTES = 200
+
+
+def safe_suffix(name: str, default: str = ".mp4") -> str:
+    """The extension of an outside file name, only if it looks like a real one (".mkv", ".mp4")."""
+    suffix = Path(name).suffix.lower()
+    return suffix if 1 < len(suffix) <= 6 and suffix[1:].isalnum() else default
+
+
 def safe_filename(name: str) -> str:
+    """A file name safe on any filesystem: no path characters, at most MAX_NAME_BYTES bytes in UTF-8,
+    extension kept, never cut in the middle of a letter."""
     name = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "_", name).strip(" .")
-    return name[:150] or "video.mp4"
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or not ext.isalnum() or len(ext) > 8:
+        stem, ext = name, ""
+    ext = f".{ext}" if ext else ""
+    budget = MAX_NAME_BYTES - len(ext.encode())
+    stem = stem.encode()[:budget].decode("utf-8", errors="ignore").rstrip(" ._")
+    return stem + ext if stem else "video" + (ext or ".mp4")
 
 
 class FileServer:
